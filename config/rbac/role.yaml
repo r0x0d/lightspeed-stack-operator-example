@@ -1,0 +1,68 @@
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: lightspeed-stack-operator-role
+rules:
+  # ── Own CRD ───────────────────────────────────────────────────────────────
+  - apiGroups: ["lightspeed.lightspeed.ai"]
+    resources: ["lightspeedstacks", "lightspeedstacks/status", "lightspeedstacks/finalizers"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  # ── Core workload resources ───────────────────────────────────────────────
+  - apiGroups: [""]
+    resources:
+      - configmaps
+      - services
+      - persistentvolumeclaims
+      - serviceaccounts
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  # ── Security resources ────────────────────────────────────────────────────
+  # Secrets: operator creates SA token Secrets (type: k8s.io/service-account-token).
+  # It never reads Secret .data values — only manages the object lifecycle.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  # NetworkPolicies: created by security_network_policy.yml
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  # RBAC: operator creates Roles + RoleBindings for client ServiceAccounts
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles", "rolebindings"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  # ── OpenShift ─────────────────────────────────────────────────────────────
+  - apiGroups: ["route.openshift.io"]
+    resources: ["routes", "routes/custom-host"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  # ── GPU detection ─────────────────────────────────────────────────────────
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list"]
+
+  # ── Observability ─────────────────────────────────────────────────────────
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+
+  # ── Leader election ───────────────────────────────────────────────────────
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

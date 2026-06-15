@@ -1,0 +1,69 @@
+---
+# Reconcile lightspeed-stack resources:
+#   ConfigMap   – generated lightspeed-stack.yaml
+#   Deployment  – lightspeed-stack server
+#   Service     – ClusterIP
+#   HPA         – autoscaler (when maxReplicas > minReplicas)
+#   Route       – OpenShift Route (optional)
+
+- name: Ensure lightspeed-stack ConfigMap
+  kubernetes.core.k8s:
+    state: present
+    definition: "{{ lookup('template', 'lightspeed_stack_configmap.yaml.j2') | from_yaml }}"
+
+- name: Ensure lightspeed-stack Deployment
+  kubernetes.core.k8s:
+    state: present
+    definition: "{{ lookup('template', 'lightspeed_stack_deployment.yaml.j2') | from_yaml }}"
+
+- name: Ensure lightspeed-stack Service
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: "{{ ansible_operator_meta.name }}-lightspeed-stack"
+        namespace: "{{ ansible_operator_meta.namespace }}"
+        labels: "{{ _common_labels | combine({'app.kubernetes.io/component': 'lightspeed-stack'}) }}"
+      spec:
+        selector:
+          app.kubernetes.io/name: "{{ ansible_operator_meta.name }}"
+          app.kubernetes.io/component: lightspeed-stack
+        ports:
+          - name: http
+            port: "{{ _ls_port }}"
+            targetPort: http
+        type: ClusterIP
+
+- name: Manage HPA for lightspeed-stack
+  ansible.builtin.include_tasks: hpa.yml
+  vars:
+    _hpa_name:          "{{ ansible_operator_meta.name }}-lightspeed-stack"
+    _hpa_target_name:   "{{ ansible_operator_meta.name }}-lightspeed-stack"
+    _hpa_target_kind:   Deployment
+    _hpa_min:           "{{ _ls_scaling_min }}"
+    _hpa_max:           "{{ _ls_scaling_max }}"
+    _hpa_target_cpu:    "{{ _ls_scaling_cpu }}"
+    _hpa_target_memory: ""
+
+- name: Ensure OpenShift Route
+  kubernetes.core.k8s:
+    state: "{{ 'present' if _ls_ingress_enabled else 'absent' }}"
+    definition:
+      apiVersion: route.openshift.io/v1
+      kind: Route
+      metadata:
+        name: "{{ ansible_operator_meta.name }}-lightspeed-stack"
+        namespace: "{{ ansible_operator_meta.namespace }}"
+        labels: "{{ _common_labels | combine({'app.kubernetes.io/component': 'lightspeed-stack'}) }}"
+      spec:
+        host: "{{ _ls_ingress_host | default(omit) }}"
+        to:
+          kind: Service
+          name: "{{ ansible_operator_meta.name }}-lightspeed-stack"
+          weight: 100
+        port:
+          targetPort: http
+        tls: "{{ {'termination': 'edge', 'insecureEdgeTerminationPolicy': 'Redirect'} if _ls_ingress_tls else omit }}"
+  when: _ls_ingress_enabled

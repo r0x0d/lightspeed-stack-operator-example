@@ -1,0 +1,98 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ ansible_operator_meta.name }}-lightspeed-stack
+  namespace: {{ ansible_operator_meta.namespace }}
+  labels: {{ _common_labels | combine({'app.kubernetes.io/component': 'lightspeed-stack'}) | to_json }}
+spec:
+  replicas: {{ _ls_scaling_min }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ ansible_operator_meta.name }}
+      app.kubernetes.io/component: lightspeed-stack
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ ansible_operator_meta.name }}
+        app.kubernetes.io/component: lightspeed-stack
+        app.kubernetes.io/part-of: lightspeed-stack
+    spec:
+      serviceAccountName: {{ ansible_operator_meta.name }}-lightspeed-stack
+      automountServiceAccountToken: true   # needed for k8s token review auth
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        fsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: lightspeed-stack
+          image: {{ _ls_image }}
+          command:
+            - python
+            - -m
+            - lightspeed_stack.app
+            - --config
+            - /etc/lightspeed-stack/lightspeed-stack.yaml
+          ports:
+            - name: http
+              containerPort: {{ _ls_port }}
+              protocol: TCP
+          volumeMounts:
+            - name: config
+              mountPath: /etc/lightspeed-stack
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - name: data
+              mountPath: /var/lib/lightspeed-stack
+{% if _security_secret_llama_api_key.secretName is defined %}
+            - name: llama-api-key
+              mountPath: /var/secrets/llama
+              readOnly: true
+{% endif %}
+          resources: {{ _ls_resources | to_json }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 15
+            failureThreshold: 5
+          readinessProbe:
+            httpGet:
+              path: /readiness
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 10
+      volumes:
+        - name: config
+          configMap:
+            name: {{ ansible_operator_meta.name }}-lightspeed-stack-config
+            defaultMode: 0440
+        - name: tmp
+          emptyDir: {}
+        - name: data
+          emptyDir: {}
+{% if _security_secret_llama_api_key.secretName is defined %}
+        - name: llama-api-key
+          secret:
+            secretName: {{ _security_secret_llama_api_key.secretName }}
+            defaultMode: 0400
+            items:
+              - key: {{ _security_secret_llama_api_key.key | default('api-key') }}
+                path: api-key
+{% endif %}

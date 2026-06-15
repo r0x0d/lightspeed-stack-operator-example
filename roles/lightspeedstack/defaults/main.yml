@@ -1,0 +1,72 @@
+---
+# ── inferenceProvider defaults ───────────────────────────────────────────────
+inference_provider_type:         "ramalama"
+inference_provider_model:        "ollama://granite-code:3b"
+inference_provider_port:         8080
+inference_provider_storage_size: "20Gi"
+inference_provider_storage_class: ""         # empty = cluster default
+inference_provider_storage_access_mode: "ReadWriteMany"
+inference_provider_resources:
+  requests:
+    cpu: "500m"
+    memory: "2Gi"
+  limits:
+    cpu: "4"
+    memory: "8Gi"
+
+# Scaling defaults — no autoscaling by default (min == max == 1)
+inference_provider_scaling_min:        1
+inference_provider_scaling_max:        1
+inference_provider_scaling_target_cpu: 80
+# Memory scaling is opt-in (no default set; omitting it disables memory-based scaling)
+
+# Image lookup tables used by select_provider_image.yml.
+# These are the canonical images per vendor; override per-CR with
+# spec.inferenceProvider.ramalama.image or spec.inferenceProvider.vllm.image.
+ramalama_images:
+  none:   "quay.io/ramalama/ramalama:latest"
+  nvidia: "quay.io/ramalama/ramalama-cuda:latest"
+  amd:    "quay.io/ramalama/ramalama-rocm:latest"
+
+vllm_images:
+  none:   "vllm/vllm-openai:latest"
+  nvidia: "vllm/vllm-openai:latest"
+  amd:    "vllm/vllm-openai:latest-rocm"
+
+# ── security defaults ────────────────────────────────────────────────────────
+security_network_policy_enabled: true
+security_clients: []
+security_secret_llama_api_key: {}
+security_secret_inf_api_key: {}
+
+# ── llama-stack defaults ─────────────────────────────────────────────────────
+llama_stack_image:          "docker.io/llamastack/distribution-remote-vllm:latest"
+llama_stack_port:           8321
+llama_stack_scaling_min:    1
+llama_stack_scaling_max:    1
+llama_stack_scaling_target_cpu: 80
+llama_stack_resources:
+  requests:
+    cpu: "200m"
+    memory: "512Mi"
+  limits:
+    cpu: "2"
+    memory: "2Gi"
+
+# ── lightspeed-stack defaults ────────────────────────────────────────────────
+lightspeed_stack_image:               "quay.io/redhat-lightspeed/lightspeed-stack:latest"
+lightspeed_stack_port:                8080
+lightspeed_stack_scaling_min:         1
+lightspeed_stack_scaling_max:         1
+lightspeed_stack_scaling_target_cpu:  80
+lightspeed_stack_auth_enabled:        false
+lightspeed_stack_ingress_enabled:     false
+lightspeed_stack_ingress_host:        ""
+lightspeed_stack_ingress_tls:         true
+lightspeed_stack_resources:
+  requests:
+    cpu: "200m"
+    memory: "512Mi"
+  limits:
+    cpu: "2"
+    memory: "2Gi"

@@ -1,0 +1,10 @@
+---
+# Use the 'collections' field if you want to use a collection
+# Use the 'role' field to point to your role, 'playbook' to use a playbook.
+- version: v1alpha1
+  group: lightspeed.lightspeed.ai
+  kind: LightspeedStack
+  role: lightspeedstack
+  reconcilePeriod: 60s
+  manageStatus: true
+  watchDependentResources: true

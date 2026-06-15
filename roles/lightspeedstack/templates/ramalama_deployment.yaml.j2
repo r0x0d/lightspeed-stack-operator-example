@@ -1,0 +1,123 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ ansible_operator_meta.name }}-inference
+  namespace: {{ ansible_operator_meta.namespace }}
+  labels: {{ _common_labels | combine({
+    'app.kubernetes.io/component': 'inference',
+    'lightspeed.ai/provider': 'ramalama'
+  }) | to_json }}
+  annotations:
+    lightspeed.ai/gpu-vendor: "{{ _gpu_vendor }}"
+    lightspeed.ai/provider-image: "{{ _provider_image }}"
+spec:
+  replicas: {{ _ip_scaling_min }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ ansible_operator_meta.name }}
+      app.kubernetes.io/component: inference
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ ansible_operator_meta.name }}
+        app.kubernetes.io/component: inference
+        app.kubernetes.io/part-of: lightspeed-stack
+        lightspeed.ai/provider: ramalama
+        lightspeed.ai/gpu-vendor: "{{ _gpu_vendor }}"
+    spec:
+      serviceAccountName: {{ ansible_operator_meta.name }}-inference
+      # Inference pods never call the Kubernetes API.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        fsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+{% if _gpu_vendor == 'nvidia' %}
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+{% elif _gpu_vendor == 'amd' %}
+      tolerations:
+        - key: amd.com/gpu
+          operator: Exists
+          effect: NoSchedule
+{% endif %}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ ansible_operator_meta.name }}
+              app.kubernetes.io/component: inference
+      containers:
+        - name: ramalama
+          image: {{ _provider_image }}
+          command:
+            - ramalama
+            - serve
+            - --port
+            - "{{ _ip_port }}"
+            - {{ _ip_model }}
+          ports:
+            - name: api
+              containerPort: {{ _ip_port }}
+              protocol: TCP
+          env:
+            - name: RAMALAMA_STORE
+              value: /var/lib/ramalama
+{% if _gpu_vendor == 'nvidia' %}
+            - name: CUDA_VISIBLE_DEVICES
+              value: "all"
+{% elif _gpu_vendor == 'amd' %}
+            - name: HIP_VISIBLE_DEVICES
+              value: "all"
+{% endif %}
+          volumeMounts:
+            - name: models
+              mountPath: /var/lib/ramalama
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests: {{ _ip_resources.requests | to_json }}
+            limits: {{ _ip_resources.limits | to_json }}
+{% if _gpu_vendor != 'none' and _gpu_vendor != '' %}
+              {{ _gpu_resource_key }}: "{{ _gpu_count }}"
+{% endif %}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+          livenessProbe:
+            httpGet:
+              path: /v1/models
+              port: api
+            initialDelaySeconds: 20
+            periodSeconds: 15
+            failureThreshold: 5
+          readinessProbe:
+            httpGet:
+              path: /v1/models
+              port: api
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 10
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: {{ ansible_operator_meta.name }}-inference-models
+            readOnly: true
+        - name: tmp
+          emptyDir: {}

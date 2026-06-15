@@ -1,0 +1,98 @@
+---
+# Client token task — called once per item in spec.security.clients.
+#
+# Loop variable: _client  (one entry from _security_clients list)
+#   _client.name                    – e.g. "goose" or "cla"
+#   _client.tokenExpirationSeconds  – default 31536000 (1 year)
+#
+# Creates:
+#   ServiceAccount  <cr-name>-client-<name>
+#   Secret          <cr-name>-client-<name>-token
+#     type: kubernetes.io/service-account-token
+#     annotation: kubernetes.io/service-account.name: <SA name>
+#
+# The token value is auto-populated by the Kubernetes token controller.
+# Distribute the Secret to the client out-of-band:
+#   kubectl get secret <name>-client-goose-token -o jsonpath='{.data.token}' | base64 -d
+#
+# IMPORTANT: the operator never reads or logs the token value.
+# It only creates the ServiceAccount and the annotated Secret shell.
+
+- name: "Ensure client ServiceAccount: {{ _client.name }}"
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: "{{ ansible_operator_meta.name }}-client-{{ _client.name }}"
+        namespace: "{{ ansible_operator_meta.namespace }}"
+        labels: "{{ _common_labels | combine({
+            'app.kubernetes.io/component': 'client',
+            'lightspeed.ai/client': _client.name
+          }) }}"
+        annotations:
+          lightspeed.ai/purpose: >-
+            External client identity for {{ _client.name }}.
+            Token in Secret {{ ansible_operator_meta.name }}-client-{{ _client.name }}-token.
+      # Client SAs have no need to call the Kubernetes API from inside a pod.
+      automountServiceAccountToken: false
+
+- name: "Ensure long-lived token Secret: {{ _client.name }}"
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: "{{ ansible_operator_meta.name }}-client-{{ _client.name }}-token"
+        namespace: "{{ ansible_operator_meta.namespace }}"
+        labels: "{{ _common_labels | combine({
+            'app.kubernetes.io/component': 'client-token',
+            'lightspeed.ai/client': _client.name
+          }) }}"
+        annotations:
+          # This annotation is what tells the token controller to populate
+          # .data.token with a valid ServiceAccount token.
+          kubernetes.io/service-account.name: >-
+            {{ ansible_operator_meta.name }}-client-{{ _client.name }}
+      type: kubernetes.io/service-account-token
+  # Note: we deliberately do NOT read the token value here.
+  # The operator only manages the lifecycle of the Secret object.
+
+- name: "Ensure client Role: {{ _client.name }}"
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: Role
+      metadata:
+        name: "{{ ansible_operator_meta.name }}-client-{{ _client.name }}"
+        namespace: "{{ ansible_operator_meta.namespace }}"
+        labels: "{{ _common_labels | combine({'lightspeed.ai/client': _client.name}) }}"
+      rules:
+        # Clients are allowed to call the lightspeed-stack API via the
+        # Kubernetes API server token review (when authEnabled: true).
+        # No other Kubernetes API access is granted.
+        - apiGroups: ["authentication.k8s.io"]
+          resources: ["tokenreviews"]
+          verbs: ["create"]
+
+- name: "Ensure client RoleBinding: {{ _client.name }}"
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: RoleBinding
+      metadata:
+        name: "{{ ansible_operator_meta.name }}-client-{{ _client.name }}"
+        namespace: "{{ ansible_operator_meta.namespace }}"
+        labels: "{{ _common_labels | combine({'lightspeed.ai/client': _client.name}) }}"
+      subjects:
+        - kind: ServiceAccount
+          name: "{{ ansible_operator_meta.name }}-client-{{ _client.name }}"
+          namespace: "{{ ansible_operator_meta.namespace }}"
+      roleRef:
+        apiGroup: rbac.authorization.k8s.io
+        kind: Role
+        name: "{{ ansible_operator_meta.name }}-client-{{ _client.name }}"

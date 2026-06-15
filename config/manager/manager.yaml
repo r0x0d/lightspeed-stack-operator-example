@@ -1,0 +1,70 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lightspeed-stack-operator
+  namespace: lightspeed-stack
+  labels:
+    app.kubernetes.io/name: lightspeed-stack-operator
+    app.kubernetes.io/managed-by: kustomize
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: lightspeed-stack-operator
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: lightspeed-stack-operator
+    spec:
+      serviceAccountName: lightspeed-stack-operator
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: operator
+          image: quay.io/rh-lightspeed/lightspeed-stack-operator:v0.1.0  # replaced by kustomize
+          imagePullPolicy: Always
+          env:
+            - name: WATCH_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: OPERATOR_NAME
+              value: lightspeed-stack-operator
+            - name: ANSIBLE_GATHERING
+              value: explicit
+          volumeMounts:
+            - mountPath: /tmp/ansible-operator/runner
+              name: runner
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 6789
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 6789
+            initialDelaySeconds: 5
+            periodSeconds: 10
+      volumes:
+        - name: runner
+          emptyDir: {}

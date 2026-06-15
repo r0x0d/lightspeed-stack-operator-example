@@ -1,0 +1,14 @@
+domain: lightspeed.ai
+layout:
+- ansible.sdk.operatorframework.io/v1
+plugins:
+  ansible.sdk.operatorframework.io/v1: {}
+projectName: lightspeed-stack-operator
+resources:
+- api:
+    crdVersion: v1
+    namespaced: true
+  group: lightspeed
+  kind: LightspeedStack
+  version: v1alpha1
+version: "3"

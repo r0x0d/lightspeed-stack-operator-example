@@ -1,0 +1,36 @@
+---
+# Minimal variable file — override only what differs from the role defaults.
+# Everything not listed here falls back to roles/lightspeedstack/defaults/main.yml
+
+namespace: lightspeed-stack
+cr_name:   my-lightspeed
+
+# Inference provider
+inference_provider_type:  ramalama
+inference_provider_model: "ollama://granite-code:3b"
+
+# GPU: leave empty to auto-detect from cluster nodes
+# Set to "nvidia", "amd", or "none" to skip detection
+ip_gpu_type: ""
+
+# Scaling: single replica, no HPA
+inference_provider_scaling_min: 1
+inference_provider_scaling_max: 1
+llama_stack_scaling_min: 1
+llama_stack_scaling_max: 1
+lightspeed_stack_scaling_min: 1
+lightspeed_stack_scaling_max: 1
+
+# Expose via OpenShift Route with TLS
+ls_ingress_enabled: true
+ls_ingress_tls: true
+ls_ingress_host: ""   # leave empty for auto-generated *.apps hostname
+
+# Auth disabled for simplicity; set to true and add clients for production
+ls_auth_enabled: false
+
+# NetworkPolicies on
+security_network_policy_enabled: true
+
+# No client tokens in this minimal example
+security_clients: []

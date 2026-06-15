@@ -1,0 +1,80 @@
+---
+# Security task — entry point for all security-related reconciliation.
+# Called from tasks/main.yml before any component is deployed.
+#
+# Responsibilities:
+#   1. Dedicated ServiceAccounts for each component and the model-pull Job
+#   2. Client ServiceAccounts + long-lived tokens (goose, CLA, others)
+#   3. NetworkPolicies (deny-by-default + precise allow rules)
+
+# ── 1. Component ServiceAccounts ──────────────────────────────────────────────
+
+- name: Ensure lightspeed-stack ServiceAccount
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: "{{ ansible_operator_meta.name }}-lightspeed-stack"
+        namespace: "{{ ansible_operator_meta.namespace }}"
+        labels: "{{ _common_labels | combine({'app.kubernetes.io/component': 'lightspeed-stack'}) }}"
+        annotations:
+          lightspeed.ai/purpose: "Runtime identity for lightspeed-stack pods"
+
+- name: Ensure llama-stack ServiceAccount
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: "{{ ansible_operator_meta.name }}-llama-stack"
+        namespace: "{{ ansible_operator_meta.namespace }}"
+        labels: "{{ _common_labels | combine({'app.kubernetes.io/component': 'llama-stack'}) }}"
+        annotations:
+          lightspeed.ai/purpose: "Runtime identity for llama-stack pods"
+
+- name: Ensure inference ServiceAccount
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: "{{ ansible_operator_meta.name }}-inference"
+        namespace: "{{ ansible_operator_meta.namespace }}"
+        labels: "{{ _common_labels | combine({'app.kubernetes.io/component': 'inference'}) }}"
+        annotations:
+          lightspeed.ai/purpose: "Runtime identity for ramalama/vllm pods — no API server access needed"
+      # Disable automounting of the default SA token — inference pods
+      # have no need to call the Kubernetes API.
+      automountServiceAccountToken: false
+
+- name: Ensure model-pull ServiceAccount
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: "{{ ansible_operator_meta.name }}-model-pull"
+        namespace: "{{ ansible_operator_meta.namespace }}"
+        labels: "{{ _common_labels | combine({'app.kubernetes.io/component': 'model-pull'}) }}"
+        annotations:
+          lightspeed.ai/purpose: "One-shot identity for model-pull Job — no API server access needed"
+      automountServiceAccountToken: false
+
+# ── 2. Client ServiceAccounts and tokens ──────────────────────────────────────
+
+- name: Ensure client ServiceAccounts and tokens
+  ansible.builtin.include_tasks: security_client_token.yml
+  loop: "{{ _security_clients }}"
+  loop_var: _client
+  when: _security_clients | length > 0
+
+# ── 3. NetworkPolicies ────────────────────────────────────────────────────────
+
+- name: Manage NetworkPolicies
+  ansible.builtin.include_tasks: security_network_policy.yml
+  when: _security_network_policy_enabled

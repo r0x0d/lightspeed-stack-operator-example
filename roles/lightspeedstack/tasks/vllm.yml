@@ -1,0 +1,46 @@
+---
+# Reconcile vllm resources:
+#   PVC            – shared RWX HuggingFace model cache
+#   model-pull Job – downloads the HF model once before Deployment starts
+#   Deployment     – N replicas of vllm serve
+#   Service        – ClusterIP; round-robins across all replicas
+#   HPA            – autoscaler (created only when maxReplicas > minReplicas)
+
+- name: Run model-pull Job for vllm
+  ansible.builtin.include_tasks: model_pull_job.yml
+
+- name: Ensure vllm Deployment
+  kubernetes.core.k8s:
+    state: present
+    definition: "{{ lookup('template', 'vllm_deployment.yaml.j2') | from_yaml }}"
+
+- name: Ensure inference Service
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: "{{ ansible_operator_meta.name }}-inference"
+        namespace: "{{ ansible_operator_meta.namespace }}"
+        labels: "{{ _common_labels | combine({'app.kubernetes.io/component': 'inference'}) }}"
+      spec:
+        selector:
+          app.kubernetes.io/name: "{{ ansible_operator_meta.name }}"
+          app.kubernetes.io/component: inference
+        ports:
+          - name: api
+            port: "{{ _ip_port }}"
+            targetPort: api
+        type: ClusterIP
+
+- name: Manage HPA for vllm
+  ansible.builtin.include_tasks: hpa.yml
+  vars:
+    _hpa_target_name: "{{ ansible_operator_meta.name }}-inference"
+    _hpa_target_kind: Deployment
+    _hpa_name: "{{ ansible_operator_meta.name }}-inference"
+    _hpa_min: "{{ _ip_scaling_min }}"
+    _hpa_max: "{{ _ip_scaling_max }}"
+    _hpa_target_cpu: "{{ _ip_scaling_target_cpu }}"
+    _hpa_target_memory: "{{ _ip_scaling_target_memory | default('') }}"

@@ -1,0 +1,117 @@
+---
+# ── Example 1: Single replica, ramalama, CPU, auto GPU detection ──────────────
+# Good for development or single-node clusters.
+apiVersion: lightspeed.lightspeed.ai/v1alpha1
+kind: LightspeedStack
+metadata:
+  name: lightspeed-dev
+  namespace: lightspeed-stack
+spec:
+  inferenceProvider:
+    type: ramalama
+    model: "ollama://granite-code:3b"
+    port: 8080
+    gpu:
+      type: ""       # auto-detect
+      count: 1
+    storage:
+      size: 20Gi
+      accessMode: ReadWriteMany   # RWX required even at 1 replica for future scale-out
+    # No scaling section → operator uses defaults (min=1, max=1, no HPA)
+  llamaStack:
+    port: 8321
+  lightspeedStack:
+    authEnabled: false
+    ingress:
+      enabled: true
+      tls: true
+
+---
+# ── Example 2: Autoscaling ramalama, NVIDIA GPU ───────────────────────────────
+# Scale inference from 2 to 20 replicas based on CPU load.
+# Requires a CephFS/NFS StorageClass that supports ReadWriteMany.
+#
+# apiVersion: lightspeed.lightspeed.ai/v1alpha1
+# kind: LightspeedStack
+# metadata:
+#   name: lightspeed-prod
+#   namespace: lightspeed-stack
+# spec:
+#   inferenceProvider:
+#     type: ramalama
+#     model: "ollama://granite-code:8b"
+#     gpu:
+#       type: nvidia
+#       count: 1
+#     storage:
+#       size: 50Gi
+#       accessMode: ReadWriteMany
+#       storageClassName: ocs-storagecluster-cephfs   # RWX StorageClass
+#     scaling:
+#       minReplicas: 2
+#       maxReplicas: 20
+#       targetCPUUtilizationPercentage: 70
+#     resources:
+#       requests:
+#         cpu: "2"
+#         memory: "8Gi"
+#       limits:
+#         cpu: "8"
+#         memory: "24Gi"
+#   llamaStack:
+#     scaling:
+#       minReplicas: 2
+#       maxReplicas: 10
+#       targetCPUUtilizationPercentage: 80
+#   lightspeedStack:
+#     authEnabled: true
+#     scaling:
+#       minReplicas: 2
+#       maxReplicas: 20
+#       targetCPUUtilizationPercentage: 80
+#     ingress:
+#       enabled: true
+#       tls: true
+
+---
+# ── Example 3: vllm at scale, AMD GPU, memory + CPU HPA ─────────────────────
+#
+# apiVersion: lightspeed.lightspeed.ai/v1alpha1
+# kind: LightspeedStack
+# metadata:
+#   name: lightspeed-vllm
+#   namespace: lightspeed-stack
+# spec:
+#   inferenceProvider:
+#     type: vllm
+#     model: "meta-llama/Llama-3.2-1B-Instruct"
+#     gpu:
+#       type: amd
+#       count: 1
+#     storage:
+#       size: 100Gi
+#       accessMode: ReadWriteMany
+#       storageClassName: ocs-storagecluster-cephfs
+#     scaling:
+#       minReplicas: 1
+#       maxReplicas: 100
+#       targetCPUUtilizationPercentage: 60
+#       targetMemoryUtilizationPercentage: 75
+#     vllm:
+#       extraArgs:
+#         - "--max-model-len"
+#         - "8192"
+#         - "--dtype"
+#         - "bfloat16"
+#   llamaStack:
+#     scaling:
+#       minReplicas: 2
+#       maxReplicas: 20
+#   lightspeedStack:
+#     authEnabled: true
+#     scaling:
+#       minReplicas: 3
+#       maxReplicas: 50
+#     ingress:
+#       enabled: true
+#       tls: true

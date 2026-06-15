@@ -1,0 +1,373 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: lightspeedstacks.lightspeed.lightspeed.ai
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.14.0
+spec:
+  group: lightspeed.lightspeed.ai
+  names:
+    kind: LightspeedStack
+    listKind: LightspeedStackList
+    plural: lightspeedstacks
+    singular: lightspeedstack
+    shortNames:
+      - lss
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Provider
+          type: string
+          jsonPath: .spec.inferenceProvider.type
+        - name: Model
+          type: string
+          jsonPath: .spec.inferenceProvider.model
+        - name: GPU
+          type: string
+          jsonPath: .status.inferenceProvider.gpuVendor
+        - name: Ready
+          type: string
+          jsonPath: .status.conditions[?(@.type=="Ready")].status
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: >
+            EXPERIMENTAL: This CRD is part of an example and experiment.
+            It is not production-ready and is not an official Red Hat product.
+            LightspeedStack manages a local LLM inference backend (ramalama or
+            vllm), a llama-stack middleware layer, and a lightspeed-stack
+            service on top. The operator auto-detects available GPU hardware
+            and selects the appropriate container image unless overridden.
+          properties:
+            apiVersion:
+              type: string
+            kind:
+              type: string
+            metadata:
+              type: object
+            spec:
+              type: object
+              properties:
+
+                # ── inferenceProvider ─────────────────────────────────────────
+                inferenceProvider:
+                  type: object
+                  description: >
+                    Local LLM inference backend configuration.
+                    Choose between ramalama and vllm.
+                  properties:
+
+                    type:
+                      type: string
+                      enum: ["ramalama", "vllm"]
+                      default: "ramalama"
+                      description: >
+                        Which inference engine to deploy.
+                        "ramalama" – easy model management, great for
+                        development and CPU/GPU workloads.
+                        "vllm"     – production-grade high-throughput
+                        inference, requires a GPU for good performance.
+
+                    model:
+                      type: string
+                      default: "ollama://granite-code:3b"
+                      description: >
+                        Model reference. Format depends on the provider:
+                        ramalama accepts ollama://, huggingface://, oci://.
+                        vllm accepts HuggingFace model IDs
+                        (e.g. "meta-llama/Llama-3.2-1B-Instruct").
+
+                    port:
+                      type: integer
+                      default: 8080
+                      description: >
+                        Port the inference server listens on.
+                        Must not conflict with other services in the namespace.
+
+                    gpu:
+                      type: object
+                      description: GPU configuration.
+                      properties:
+                        type:
+                          type: string
+                          enum: ["", "nvidia", "amd", "none"]
+                          default: ""
+                          description: >
+                            GPU vendor to target.
+                            ""       – auto-detect from cluster Node capacity
+                                       (recommended).
+                            "nvidia" – force CUDA image, add nvidia.com/gpu
+                                       resource limit.
+                            "amd"    – force ROCm image, add amd.com/gpu
+                                       resource limit.
+                            "none"   – CPU-only, no GPU resource requested.
+                        count:
+                          type: integer
+                          default: 1
+                          description: >
+                            Number of GPUs to request per pod.
+                            Only meaningful when type != "none".
+
+                    scaling:
+                      type: object
+                      description: >
+                        Horizontal scaling configuration for inference pods.
+                        When present, the operator creates a HorizontalPodAutoscaler.
+                        When absent or minReplicas == maxReplicas == 1, no HPA is created.
+                      properties:
+                        minReplicas:
+                          type: integer
+                          default: 1
+                          minimum: 1
+                          description: Minimum number of inference pod replicas.
+                        maxReplicas:
+                          type: integer
+                          default: 1
+                          minimum: 1
+                          description: >
+                            Maximum number of inference pod replicas.
+                            Set higher than minReplicas to enable autoscaling.
+                        targetCPUUtilizationPercentage:
+                          type: integer
+                          default: 80
+                          minimum: 1
+                          maximum: 100
+                          description: >
+                            Average CPU utilisation across all inference pods
+                            that triggers scale-out. Only meaningful when
+                            maxReplicas > minReplicas.
+                        targetMemoryUtilizationPercentage:
+                          type: integer
+                          minimum: 1
+                          maximum: 100
+                          description: >
+                            Average memory utilisation that triggers scale-out.
+                            Optional; omit to scale on CPU only.
+
+                    storage:
+                      type: object
+                      description: Persistent storage for cached model weights.
+                      properties:
+                        size:
+                          type: string
+                          default: "20Gi"
+                        storageClassName:
+                          type: string
+                        accessMode:
+                          type: string
+                          enum:
+                            - ReadWriteOnce
+                            - ReadWriteMany
+                            - ReadOnlyMany
+                          default: ReadWriteMany
+                          description: >
+                            PVC access mode.
+                            ReadWriteMany is required for multi-replica deployments
+                            (needs a RWX-capable StorageClass such as CephFS or NFS).
+                            ReadWriteOnce is sufficient when maxReplicas == 1.
+
+                    resources:
+                      type: object
+                      description: >
+                        CPU/memory resource requests and limits for the
+                        inference container. GPU resource limits are added
+                        automatically based on the gpu.type setting.
+                      x-kubernetes-preserve-unknown-fields: true
+
+                    # Provider-specific image overrides
+                    ramalama:
+                      type: object
+                      description: >
+                        ramalama-specific settings.
+                        Only used when type == "ramalama".
+                      properties:
+                        image:
+                          type: string
+                          description: >
+                            Override the auto-selected ramalama image.
+                            When set, GPU auto-detection is bypassed for
+                            the image selection only (GPU resource limits
+                            are still applied based on gpu.type).
+
+                    vllm:
+                      type: object
+                      description: >
+                        vllm-specific settings.
+                        Only used when type == "vllm".
+                      properties:
+                        image:
+                          type: string
+                          description: >
+                            Override the auto-selected vllm image.
+                        extraArgs:
+                          type: array
+                          description: >
+                            Extra CLI arguments appended to the vllm serve
+                            command (e.g. ["--max-model-len", "4096"]).
+                          items:
+                            type: string
+
+                # ── llamaStack ────────────────────────────────────────────────
+                llamaStack:
+                  type: object
+                  description: llama-stack middleware deployment configuration.
+                  properties:
+                    image:
+                      type: string
+                      default: "docker.io/llamastack/distribution-remote-vllm:latest"
+                    port:
+                      type: integer
+                      default: 8321
+                    scaling:
+                      type: object
+                      properties:
+                        minReplicas:
+                          type: integer
+                          default: 1
+                          minimum: 1
+                        maxReplicas:
+                          type: integer
+                          default: 1
+                          minimum: 1
+                        targetCPUUtilizationPercentage:
+                          type: integer
+                          default: 80
+                    resources:
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
+
+                # ── lightspeedStack ───────────────────────────────────────────
+                lightspeedStack:
+                  type: object
+                  description: lightspeed-stack API service configuration.
+                  properties:
+                    image:
+                      type: string
+                      default: "quay.io/redhat-lightspeed/lightspeed-stack:latest"
+                    port:
+                      type: integer
+                      default: 8080
+                    scaling:
+                      type: object
+                      properties:
+                        minReplicas:
+                          type: integer
+                          default: 1
+                          minimum: 1
+                        maxReplicas:
+                          type: integer
+                          default: 1
+                          minimum: 1
+                        targetCPUUtilizationPercentage:
+                          type: integer
+                          default: 80
+                    authEnabled:
+                      type: boolean
+                      default: false
+                    resources:
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
+                    ingress:
+                      type: object
+                      properties:
+                        enabled:
+                          type: boolean
+                          default: false
+                        host:
+                          type: string
+                        tls:
+                          type: boolean
+                          default: true
+
+                # ── security ─────────────────────────────────────────────────
+                security:
+                  type: object
+                  description: >
+                    Security configuration for the entire stack.
+                    Controls client authentication, NetworkPolicies,
+                    and Secret references for sensitive credentials.
+                  properties:
+
+                    networkPolicy:
+                      type: object
+                      description: >
+                        NetworkPolicy enforcement. When enabled, the operator
+                        creates deny-by-default NetworkPolicies and precise
+                        allow rules between components.
+                      properties:
+                        enabled:
+                          type: boolean
+                          default: true
+                          description: >
+                            Create NetworkPolicy objects. Disable only if your
+                            cluster uses an incompatible CNI plugin.
+
+                    clients:
+                      type: array
+                      description: >
+                        Named clients allowed to call the lightspeed-stack API.
+                        The operator creates one ServiceAccount per client and
+                        stores a long-lived token in a Secret named
+                        <cr-name>-client-<client-name>-token.
+                        Each client presents that token as:
+                          Authorization: Bearer <token>
+                      items:
+                        type: object
+                        required: ["name"]
+                        properties:
+                          name:
+                            type: string
+                            description: >
+                              Identifier for this client (e.g. goose, cla).
+                              Used to name the ServiceAccount and Secret.
+                          tokenExpirationSeconds:
+                            type: integer
+
+                            default: 31536000
+                            description: >
+                              Token validity period in seconds.
+                              Default: 31536000 (1 year).
+                              Reduce for higher-security environments.
+
+                    secrets:
+                      type: object
+                      description: >
+                        References to Kubernetes Secrets holding sensitive
+                        credentials. All values are mounted as files,
+                        never as environment variables.
+                      properties:
+                        llamaStackApiKey:
+                          type: object
+                          description: >
+                            Optional API key for llama-stack (when auth is
+                            enabled on the llama-stack server).
+                          properties:
+                            secretName:
+                              type: string
+                            key:
+                              type: string
+                              default: api-key
+                        inferenceApiKey:
+                          type: object
+                          description: >
+                            API key for the inference backend when using a
+                            remote / authenticated vllm endpoint.
+                          properties:
+                            secretName:
+                              type: string
+                            key:
+                              type: string
+                              default: api-key
+
+            status:
+              type: object
+              x-kubernetes-preserve-unknown-fields: true

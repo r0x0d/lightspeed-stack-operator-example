@@ -1,0 +1,118 @@
+---
+# Model-pull Job
+# Runs once per unique (provider_type, model) combination.
+# All inference pods block on this Job completing before the Deployment
+# readiness probe is satisfied.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ _model_pull_job_name }}
+  namespace: {{ ansible_operator_meta.namespace }}
+  labels: {{ _common_labels | combine({
+    'app.kubernetes.io/component': 'model-pull',
+    'lightspeed.ai/provider': _ip_type,
+    'lightspeed.ai/model-hash': (_ip_type ~ ':' ~ _ip_model) | hash('md5') | truncate(8, True, '')
+  }) | to_json }}
+  annotations:
+    lightspeed.ai/model: "{{ _ip_model }}"
+    lightspeed.ai/provider: "{{ _ip_type }}"
+spec:
+  # Automatically delete the Job (and its pod) 10 minutes after completion
+  # to avoid cluttering the namespace. Increase if you need to inspect logs.
+  ttlSecondsAfterFinished: 600
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ ansible_operator_meta.name }}
+        app.kubernetes.io/component: model-pull
+        lightspeed.ai/provider: {{ _ip_type }}
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ ansible_operator_meta.name }}-model-pull
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        fsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+{% if _gpu_vendor == 'nvidia' %}
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+{% elif _gpu_vendor == 'amd' %}
+      tolerations:
+        - key: amd.com/gpu
+          operator: Exists
+          effect: NoSchedule
+{% endif %}
+      containers:
+{% if _ip_type == 'ramalama' %}
+        - name: model-pull
+          image: {{ _provider_image }}
+          command:
+            - ramalama
+            - pull
+            - {{ _ip_model }}
+          env:
+            - name: RAMALAMA_STORE
+              value: /var/lib/ramalama
+{% if _gpu_vendor == 'nvidia' %}
+            - name: CUDA_VISIBLE_DEVICES
+              value: "all"
+{% elif _gpu_vendor == 'amd' %}
+            - name: HIP_VISIBLE_DEVICES
+              value: "all"
+{% endif %}
+          volumeMounts:
+            - name: models
+              mountPath: /var/lib/ramalama
+{% elif _ip_type == 'vllm' %}
+        - name: model-pull
+          image: {{ _provider_image }}
+          # vllm has no standalone pull command; use huggingface-cli instead.
+          # The snapshot_download call is idempotent — safe to re-run.
+          command:
+            - python
+            - -c
+            - |
+              from huggingface_hub import snapshot_download
+              import os
+              model = "{{ _ip_model }}"
+              cache = os.environ.get("HF_HOME", "/var/cache/huggingface")
+              print(f"Pulling {model} into {cache}")
+              snapshot_download(repo_id=model, cache_dir=cache)
+              print("Done.")
+          env:
+            - name: HF_HOME
+              value: /var/cache/huggingface
+{% if _gpu_vendor == 'nvidia' %}
+            - name: CUDA_VISIBLE_DEVICES
+              value: "all"
+{% elif _gpu_vendor == 'amd' %}
+            - name: HIP_VISIBLE_DEVICES
+              value: "all"
+{% endif %}
+          volumeMounts:
+            - name: models
+              mountPath: /var/cache/huggingface
+{% endif %}
+          resources:
+            requests:
+              cpu: "200m"
+              memory: "512Mi"
+            limits:
+              cpu: "2"
+              memory: "4Gi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false  # pull tools need to write to the PVC
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: {{ ansible_operator_meta.name }}-inference-models

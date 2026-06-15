@@ -1,0 +1,92 @@
+---
+# Provider image selection task
+#
+# Selects the correct container image for the inference provider based on:
+#   - spec.inferenceProvider.type        (ramalama | vllm)
+#   - _gpu_vendor                        (nvidia | amd | none)
+#   - spec.inferenceProvider.*.image     (optional user override)
+#
+# Image matrix
+# ┌──────────┬────────┬───────────────────────────────────────────────────┐
+# │ Provider │ GPU    │ Image                                             │
+# ├──────────┼────────┼───────────────────────────────────────────────────┤
+# │ ramalama │ none   │ quay.io/ramalama/ramalama:latest                  │
+# │ ramalama │ nvidia │ quay.io/ramalama/ramalama-cuda:latest             │
+# │ ramalama │ amd    │ quay.io/ramalama/ramalama-rocm:latest             │
+# ├──────────┼────────┼───────────────────────────────────────────────────┤
+# │ vllm     │ none   │ vllm/vllm-openai:latest  (CPU, very limited)     │
+# │ vllm     │ nvidia │ vllm/vllm-openai:latest  (default tag = CUDA)    │
+# │ vllm     │ amd    │ vllm/vllm-openai:latest-rocm                     │
+# └──────────┴────────┴───────────────────────────────────────────────────┘
+#
+# Outputs:
+#   _provider_image  : final container image string
+#   _provider_type   : "ramalama" or "vllm" (convenience alias)
+
+- name: Select ramalama image based on GPU vendor
+  ansible.builtin.set_fact:
+    _provider_image_auto: >-
+      {{
+        ramalama_images[_gpu_vendor]
+        | default(ramalama_images['none'])
+      }}
+  when: _ip_type == "ramalama"
+  vars:
+    ramalama_images:
+      none:   "quay.io/ramalama/ramalama:latest"
+      nvidia: "quay.io/ramalama/ramalama-cuda:latest"
+      amd:    "quay.io/ramalama/ramalama-rocm:latest"
+
+- name: Select vllm image based on GPU vendor
+  ansible.builtin.set_fact:
+    _provider_image_auto: >-
+      {{
+        vllm_images[_gpu_vendor]
+        | default(vllm_images['none'])
+      }}
+  when: _ip_type == "vllm"
+  vars:
+    vllm_images:
+      none:   "vllm/vllm-openai:latest"
+      nvidia: "vllm/vllm-openai:latest"
+      amd:    "vllm/vllm-openai:latest-rocm"
+
+- name: Apply user image override (ramalama)
+  ansible.builtin.set_fact:
+    _provider_image: >-
+      {{
+        spec.inferenceProvider.ramalama.image
+        | default(_provider_image_auto)
+      }}
+  when: _ip_type == "ramalama"
+
+- name: Apply user image override (vllm)
+  ansible.builtin.set_fact:
+    _provider_image: >-
+      {{
+        spec.inferenceProvider.vllm.image
+        | default(_provider_image_auto)
+      }}
+  when: _ip_type == "vllm"
+
+- name: Warn when vllm is used without a GPU
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: vllm is configured but no GPU was detected (gpu_vendor=none).
+      vllm runs in CPU-only mode which is extremely slow. Consider switching
+      to spec.inferenceProvider.type: ramalama for CPU workloads, or add a
+      GPU node to the cluster.
+  when:
+    - _ip_type == "vllm"
+    - _gpu_vendor == "none"
+
+- name: Log final image selection
+  ansible.builtin.debug:
+    msg: >-
+      Provider: {{ _ip_type }},
+      GPU vendor: {{ _gpu_vendor }},
+      Image: {{ _provider_image }}
+      ({{ 'user-override' if
+            (_ip_type == 'ramalama' and spec.inferenceProvider.ramalama.image is defined)
+            or (_ip_type == 'vllm' and spec.inferenceProvider.vllm.image is defined)
+          else 'auto-selected' }})

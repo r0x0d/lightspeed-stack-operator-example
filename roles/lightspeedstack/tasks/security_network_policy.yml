@@ -1,0 +1,261 @@
+---
+# NetworkPolicy task
+#
+# Creates a deny-by-default policy for every component plus precise allow
+# rules that model the actual traffic paths:
+#
+#   Internet / off-cluster
+#     └──► [Route] ──► lightspeed-stack (8080)
+#                           └──► llama-stack (8321)
+#                                    └──► inference (8080)
+#
+# Kubernetes DNS (kube-system) must also be reachable from all pods (UDP 53).
+# The operator pod needs to reach the Kubernetes API server.
+#
+# Nothing else is allowed.
+#
+# Policy map:
+#   deny-all-inference        – inference pods: no ingress except from llama-stack
+#   deny-all-llama-stack      – llama-stack pods: no ingress except from lightspeed-stack
+#   deny-all-lightspeed-stack – lightspeed-stack pods: no ingress except from Route
+#   allow-dns                 – all pods: egress to kube-dns (UDP+TCP 53)
+#   allow-inference-egress    – inference pods: no external egress (model is local)
+#   allow-llama-stack-egress  – llama-stack pods: egress only to inference
+#   allow-ls-egress           – lightspeed-stack pods: egress only to llama-stack
+
+# ── deny-by-default for inference ─────────────────────────────────────────────
+
+- name: NetworkPolicy — deny all ingress to inference
+  kubernetes.core.k8s:
+    state: "{{ 'present' if _security_network_policy_enabled else 'absent' }}"
+    definition:
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: "{{ ansible_operator_meta.name }}-inference-deny-all"
+        namespace: "{{ ansible_operator_meta.namespace }}"
+        labels: "{{ _common_labels | combine({'lightspeed.ai/policy': 'inference-deny-all'}) }}"
+      spec:
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: "{{ ansible_operator_meta.name }}"
+            app.kubernetes.io/component: inference
+        policyTypes:
+          - Ingress
+          - Egress
+        # No ingress or egress rules = deny everything.
+        # Specific allow rules are added by subsequent policies.
+        ingress: []
+        egress: []
+
+- name: NetworkPolicy — allow ingress to inference from llama-stack only
+  kubernetes.core.k8s:
+    state: "{{ 'present' if _security_network_policy_enabled else 'absent' }}"
+    definition:
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: "{{ ansible_operator_meta.name }}-inference-allow-from-llama"
+        namespace: "{{ ansible_operator_meta.namespace }}"
+        labels: "{{ _common_labels | combine({'lightspeed.ai/policy': 'inference-allow-ingress'}) }}"
+      spec:
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: "{{ ansible_operator_meta.name }}"
+            app.kubernetes.io/component: inference
+        policyTypes:
+          - Ingress
+        ingress:
+          - from:
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: "{{ ansible_operator_meta.name }}"
+                    app.kubernetes.io/component: llama-stack
+            ports:
+              - protocol: TCP
+                port: "{{ _ip_port }}"
+
+# ── deny-by-default for llama-stack ──────────────────────────────────────────
+
+- name: NetworkPolicy — deny all ingress to llama-stack
+  kubernetes.core.k8s:
+    state: "{{ 'present' if _security_network_policy_enabled else 'absent' }}"
+    definition:
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: "{{ ansible_operator_meta.name }}-llama-stack-deny-all"
+        namespace: "{{ ansible_operator_meta.namespace }}"
+        labels: "{{ _common_labels | combine({'lightspeed.ai/policy': 'llama-stack-deny-all'}) }}"
+      spec:
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: "{{ ansible_operator_meta.name }}"
+            app.kubernetes.io/component: llama-stack
+        policyTypes:
+          - Ingress
+          - Egress
+        ingress: []
+        egress: []
+
+- name: NetworkPolicy — allow ingress to llama-stack from lightspeed-stack only
+  kubernetes.core.k8s:
+    state: "{{ 'present' if _security_network_policy_enabled else 'absent' }}"
+    definition:
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: "{{ ansible_operator_meta.name }}-llama-stack-allow-from-ls"
+        namespace: "{{ ansible_operator_meta.namespace }}"
+        labels: "{{ _common_labels | combine({'lightspeed.ai/policy': 'llama-stack-allow-ingress'}) }}"
+      spec:
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: "{{ ansible_operator_meta.name }}"
+            app.kubernetes.io/component: llama-stack
+        policyTypes:
+          - Ingress
+        ingress:
+          - from:
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: "{{ ansible_operator_meta.name }}"
+                    app.kubernetes.io/component: lightspeed-stack
+            ports:
+              - protocol: TCP
+                port: "{{ _llama_stack_port }}"
+
+- name: NetworkPolicy — allow egress from llama-stack to inference only
+  kubernetes.core.k8s:
+    state: "{{ 'present' if _security_network_policy_enabled else 'absent' }}"
+    definition:
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: "{{ ansible_operator_meta.name }}-llama-stack-allow-egress"
+        namespace: "{{ ansible_operator_meta.namespace }}"
+        labels: "{{ _common_labels | combine({'lightspeed.ai/policy': 'llama-stack-allow-egress'}) }}"
+      spec:
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: "{{ ansible_operator_meta.name }}"
+            app.kubernetes.io/component: llama-stack
+        policyTypes:
+          - Egress
+        egress:
+          # Reach inference pods
+          - to:
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: "{{ ansible_operator_meta.name }}"
+                    app.kubernetes.io/component: inference
+            ports:
+              - protocol: TCP
+                port: "{{ _ip_port }}"
+          # Kubernetes DNS
+          - ports:
+              - protocol: UDP
+                port: 53
+              - protocol: TCP
+                port: 53
+
+# ── deny-by-default for lightspeed-stack ──────────────────────────────────────
+
+- name: NetworkPolicy — deny all ingress to lightspeed-stack
+  kubernetes.core.k8s:
+    state: "{{ 'present' if _security_network_policy_enabled else 'absent' }}"
+    definition:
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: "{{ ansible_operator_meta.name }}-ls-deny-all"
+        namespace: "{{ ansible_operator_meta.namespace }}"
+        labels: "{{ _common_labels | combine({'lightspeed.ai/policy': 'ls-deny-all'}) }}"
+      spec:
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: "{{ ansible_operator_meta.name }}"
+            app.kubernetes.io/component: lightspeed-stack
+        policyTypes:
+          - Ingress
+          - Egress
+        ingress: []
+        egress: []
+
+- name: NetworkPolicy — allow ingress to lightspeed-stack from Route / ingress-nginx
+  kubernetes.core.k8s:
+    state: "{{ 'present' if _security_network_policy_enabled else 'absent' }}"
+    definition:
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: "{{ ansible_operator_meta.name }}-ls-allow-ingress"
+        namespace: "{{ ansible_operator_meta.namespace }}"
+        labels: "{{ _common_labels | combine({'lightspeed.ai/policy': 'ls-allow-ingress'}) }}"
+      spec:
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: "{{ ansible_operator_meta.name }}"
+            app.kubernetes.io/component: lightspeed-stack
+        policyTypes:
+          - Ingress
+        ingress:
+          # Allow from OpenShift router pods (carry external traffic)
+          - from:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: openshift-ingress
+            ports:
+              - protocol: TCP
+                port: "{{ _ls_port }}"
+          # Allow from within the same namespace (for in-cluster clients)
+          - from:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: "{{ ansible_operator_meta.namespace }}"
+                  matchExpressions:
+                    - key: kubernetes.io/metadata.name
+                      operator: Exists
+            ports:
+              - protocol: TCP
+                port: "{{ _ls_port }}"
+
+- name: NetworkPolicy — allow egress from lightspeed-stack to llama-stack only
+  kubernetes.core.k8s:
+    state: "{{ 'present' if _security_network_policy_enabled else 'absent' }}"
+    definition:
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: "{{ ansible_operator_meta.name }}-ls-allow-egress"
+        namespace: "{{ ansible_operator_meta.namespace }}"
+        labels: "{{ _common_labels | combine({'lightspeed.ai/policy': 'ls-allow-egress'}) }}"
+      spec:
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: "{{ ansible_operator_meta.name }}"
+            app.kubernetes.io/component: lightspeed-stack
+        policyTypes:
+          - Egress
+        egress:
+          # Reach llama-stack
+          - to:
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: "{{ ansible_operator_meta.name }}"
+                    app.kubernetes.io/component: llama-stack
+            ports:
+              - protocol: TCP
+                port: "{{ _llama_stack_port }}"
+          # Kubernetes DNS
+          - ports:
+              - protocol: UDP
+                port: 53
+              - protocol: TCP
+                port: 53
+          # Kubernetes API server — needed for auth token review
+          - ports:
+              - protocol: TCP
+                port: 443
+              - protocol: TCP
+                port: 6443

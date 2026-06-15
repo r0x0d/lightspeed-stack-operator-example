@@ -1,0 +1,34 @@
+---
+# Shared HPA task
+#
+# Called by ramalama.yml, vllm.yml, llama_stack.yml, and lightspeed_stack.yml.
+#
+# Input vars (set by the caller):
+#   _hpa_name          – HPA object name
+#   _hpa_target_name   – name of the Deployment to scale
+#   _hpa_target_kind   – usually "Deployment"
+#   _hpa_min           – minReplicas
+#   _hpa_max           – maxReplicas
+#   _hpa_target_cpu    – targetCPUUtilizationPercentage (integer)
+#   _hpa_target_memory – targetMemoryUtilizationPercentage (integer or "")
+#
+# Behaviour:
+#   - When _hpa_max <= _hpa_min: HPA is deleted (static replica count).
+#     The Deployment manages its own replica count directly.
+#   - When _hpa_max > _hpa_min: HPA is created/updated using
+#     autoscaling/v2 with CPU (always) and optional memory metrics.
+
+- name: "Remove HPA {{ _hpa_name }} (static scaling)"
+  kubernetes.core.k8s:
+    state: absent
+    api_version: autoscaling/v2
+    kind: HorizontalPodAutoscaler
+    name: "{{ _hpa_name }}"
+    namespace: "{{ ansible_operator_meta.namespace }}"
+  when: (_hpa_max | int) <= (_hpa_min | int)
+
+- name: "Ensure HPA {{ _hpa_name }} (autoscaling min={{ _hpa_min }} max={{ _hpa_max }})"
+  kubernetes.core.k8s:
+    state: present
+    definition: "{{ lookup('template', 'hpa.yaml.j2') | from_yaml }}"
+  when: (_hpa_max | int) > (_hpa_min | int)

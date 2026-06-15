@@ -1,0 +1,21 @@
+---
+# Minimal LightspeedStack CR.
+# Apply after the operator is installed:
+#   kubectl apply -f lightspeedstack.yml
+#
+# The operator fills every omitted field from its defaults.
+# This gives you: ramalama + auto GPU detection + llama-stack +
+# lightspeed-stack + TLS Route + NetworkPolicies.
+apiVersion: lightspeed.lightspeed.ai/v1alpha1
+kind: LightspeedStack
+metadata:
+  name: my-lightspeed
+  namespace: lightspeed-stack
+spec:
+  inferenceProvider:
+    type: ramalama
+    model: "ollama://granite-code:3b"
+
+  lightspeedStack:
+    ingress:
+      enabled: true

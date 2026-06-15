@@ -1,0 +1,118 @@
+---
+# GPU detection task
+#
+# Goal: set _gpu_vendor to "nvidia", "amd", or "none".
+#
+# Strategy:
+#   1. If the user explicitly set spec.inferenceProvider.gpu.type to a
+#      non-empty value, honour it and skip cluster introspection.
+#   2. Otherwise query all cluster Nodes and sum their advertised GPU
+#      resource capacity:
+#        nvidia.com/gpu  → vendor "nvidia"
+#        amd.com/gpu     → vendor "amd"
+#      The first vendor found wins (nvidia takes precedence over amd when
+#      both are present in a heterogeneous cluster, because vllm/ramalama
+#      CUDA images are more commonly tested).
+#
+# Outputs (set_fact):
+#   _gpu_vendor      : "nvidia" | "amd" | "none"
+#   _gpu_count       : integer (GPUs requested per pod, from spec)
+#   _gpu_resource_key: "nvidia.com/gpu" | "amd.com/gpu" | ""
+
+- name: Use explicit GPU type from spec when provided
+  ansible.builtin.set_fact:
+    _gpu_vendor: "{{ _ip_gpu_type }}"
+  when: _ip_gpu_type != ""
+
+# ── cluster introspection (only when gpu.type == "") ──────────────────────────
+
+- name: Query cluster Nodes to detect GPU hardware
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Node
+  register: _node_list
+  when: _ip_gpu_type == ""
+
+- name: Sum NVIDIA GPU capacity across all nodes
+  ansible.builtin.set_fact:
+    _nvidia_total: >-
+      {{
+        _node_list.resources
+        | map(attribute='status.capacity', default={})
+        | map('extract', {'nvidia.com/gpu': '0'})
+        | map('default', '0')
+        | map('int')
+        | sum
+      }}
+  when: _ip_gpu_type == ""
+
+- name: Sum AMD GPU capacity across all nodes
+  ansible.builtin.set_fact:
+    _amd_total: >-
+      {{
+        _node_list.resources
+        | map(attribute='status.capacity', default={})
+        | selectattr('amd.com/gpu', 'defined')
+        | map(attribute='amd.com/gpu')
+        | map('int')
+        | sum
+      }}
+  when: _ip_gpu_type == ""
+
+# Use a more robust approach: iterate nodes and check capacity keys directly
+- name: Build GPU inventory from node capacity
+  ansible.builtin.set_fact:
+    _nvidia_total: >-
+      {{
+        _node_list.resources
+        | selectattr('status.capacity', 'defined')
+        | map(attribute='status.capacity')
+        | selectattr('nvidia.com/gpu', 'defined')
+        | map(attribute='nvidia.com/gpu')
+        | map('int')
+        | sum
+        | default(0)
+      }}
+    _amd_total: >-
+      {{
+        _node_list.resources
+        | selectattr('status.capacity', 'defined')
+        | map(attribute='status.capacity')
+        | selectattr('amd.com/gpu', 'defined')
+        | map(attribute='amd.com/gpu')
+        | map('int')
+        | sum
+        | default(0)
+      }}
+  when: _ip_gpu_type == ""
+
+- name: Determine GPU vendor from cluster inventory
+  ansible.builtin.set_fact:
+    _gpu_vendor: >-
+      {{
+        'nvidia' if (_nvidia_total | int) > 0
+        else 'amd' if (_amd_total | int) > 0
+        else 'none'
+      }}
+  when: _ip_gpu_type == ""
+
+# ── derive GPU resource key and count ─────────────────────────────────────────
+
+- name: Set GPU resource key and count
+  ansible.builtin.set_fact:
+    _gpu_resource_key: >-
+      {{
+        'nvidia.com/gpu' if _gpu_vendor == 'nvidia'
+        else 'amd.com/gpu' if _gpu_vendor == 'amd'
+        else ''
+      }}
+    _gpu_count: "{{ _ip_gpu_count | int }}"
+
+- name: Log detected GPU configuration
+  ansible.builtin.debug:
+    msg: >-
+      GPU detection complete:
+      vendor={{ _gpu_vendor }},
+      resource_key={{ _gpu_resource_key }},
+      count={{ _gpu_count }},
+      source={{ 'user-override' if _ip_gpu_type != '' else 'auto-detected' }}

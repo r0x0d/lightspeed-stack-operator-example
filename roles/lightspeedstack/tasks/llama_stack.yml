@@ -1,0 +1,47 @@
+---
+# Reconcile llama-stack resources:
+#   ConfigMap   – generated run.yaml pointing at the inference Service
+#   Deployment  – llama-stack server
+#   Service     – ClusterIP for lightspeed-stack
+#   HPA         – autoscaler (when maxReplicas > minReplicas)
+
+- name: Ensure llama-stack run.yaml ConfigMap
+  kubernetes.core.k8s:
+    state: present
+    definition: "{{ lookup('template', 'llama_stack_configmap.yaml.j2') | from_yaml }}"
+
+- name: Ensure llama-stack Deployment
+  kubernetes.core.k8s:
+    state: present
+    definition: "{{ lookup('template', 'llama_stack_deployment.yaml.j2') | from_yaml }}"
+
+- name: Ensure llama-stack Service
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: "{{ ansible_operator_meta.name }}-llama-stack"
+        namespace: "{{ ansible_operator_meta.namespace }}"
+        labels: "{{ _common_labels | combine({'app.kubernetes.io/component': 'llama-stack'}) }}"
+      spec:
+        selector:
+          app.kubernetes.io/name: "{{ ansible_operator_meta.name }}"
+          app.kubernetes.io/component: llama-stack
+        ports:
+          - name: api
+            port: "{{ _llama_stack_port }}"
+            targetPort: api
+        type: ClusterIP
+
+- name: Manage HPA for llama-stack
+  ansible.builtin.include_tasks: hpa.yml
+  vars:
+    _hpa_name:        "{{ ansible_operator_meta.name }}-llama-stack"
+    _hpa_target_name: "{{ ansible_operator_meta.name }}-llama-stack"
+    _hpa_target_kind: Deployment
+    _hpa_min:         "{{ _llama_stack_scaling_min }}"
+    _hpa_max:         "{{ _llama_stack_scaling_max }}"
+    _hpa_target_cpu:  "{{ _llama_stack_scaling_cpu }}"
+    _hpa_target_memory: ""

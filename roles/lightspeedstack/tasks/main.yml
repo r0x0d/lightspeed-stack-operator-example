@@ -1,0 +1,147 @@
+---
+# Main reconciliation entry-point.
+#
+# Execution order:
+#   1. Common labels
+#   2. Merge CR spec → role vars
+#   3. GPU detection (or honour manual override)
+#   4. Provider image selection
+#   5. Inference provider (ramalama XOR vllm)
+#      a. model-pull Job (once per unique model)
+#      b. Deployment (N replicas, RWX PVC read-only)
+#      c. Service
+#      d. HPA (when maxReplicas > minReplicas)
+#   6. llama-stack (Deployment + Service + HPA)
+#   7. lightspeed-stack (Deployment + Service + HPA + optional Route)
+#   8. Patch CR .status
+
+# ── 1. Common labels ──────────────────────────────────────────────────────────
+- name: Set common Kubernetes labels
+  ansible.builtin.set_fact:
+    _common_labels:
+      app.kubernetes.io/name: "{{ ansible_operator_meta.name }}"
+      app.kubernetes.io/managed-by: lightspeed-stack-operator
+      app.kubernetes.io/part-of: lightspeed-stack
+
+# ── 2. Merge CR spec → role vars ─────────────────────────────────────────────
+- name: Merge inferenceProvider spec
+  ansible.builtin.set_fact:
+    _ip_type:                  "{{ spec.inferenceProvider.type              | default(inference_provider_type) }}"
+    _ip_model:                 "{{ spec.inferenceProvider.model             | default(inference_provider_model) }}"
+    _ip_port:                  "{{ spec.inferenceProvider.port              | default(inference_provider_port) | int }}"
+    _ip_gpu_type:              "{{ spec.inferenceProvider.gpu.type          | default('') }}"
+    _ip_gpu_count:             "{{ spec.inferenceProvider.gpu.count         | default(1) | int }}"
+    _ip_storage_size:          "{{ spec.inferenceProvider.storage.size      | default(inference_provider_storage_size) }}"
+    _ip_storage_class:         "{{ spec.inferenceProvider.storage.storageClassName | default(inference_provider_storage_class) }}"
+    _ip_storage_access_mode:   "{{ spec.inferenceProvider.storage.accessMode | default(inference_provider_storage_access_mode) }}"
+    _ip_resources:             "{{ spec.inferenceProvider.resources         | default(inference_provider_resources) }}"
+    _ip_vllm_extra_args:       "{{ spec.inferenceProvider.vllm.extraArgs   | default([]) }}"
+    # Scaling
+    _ip_scaling_min:           "{{ spec.inferenceProvider.scaling.minReplicas                  | default(inference_provider_scaling_min) | int }}"
+    _ip_scaling_max:           "{{ spec.inferenceProvider.scaling.maxReplicas                  | default(inference_provider_scaling_max) | int }}"
+    _ip_scaling_target_cpu:    "{{ spec.inferenceProvider.scaling.targetCPUUtilizationPercentage | default(inference_provider_scaling_target_cpu) | int }}"
+    _ip_scaling_target_memory: "{{ spec.inferenceProvider.scaling.targetMemoryUtilizationPercentage | default('') }}"
+
+- name: Merge llamaStack spec
+  ansible.builtin.set_fact:
+    _llama_stack_image:          "{{ spec.llamaStack.image                                        | default(llama_stack_image) }}"
+    _llama_stack_port:           "{{ spec.llamaStack.port                                         | default(llama_stack_port) | int }}"
+    _llama_stack_scaling_min:    "{{ spec.llamaStack.scaling.minReplicas                          | default(llama_stack_scaling_min) | int }}"
+    _llama_stack_scaling_max:    "{{ spec.llamaStack.scaling.maxReplicas                          | default(llama_stack_scaling_max) | int }}"
+    _llama_stack_scaling_cpu:    "{{ spec.llamaStack.scaling.targetCPUUtilizationPercentage       | default(llama_stack_scaling_target_cpu) | int }}"
+    _llama_stack_resources:      "{{ spec.llamaStack.resources                                    | default(llama_stack_resources) }}"
+
+- name: Merge lightspeedStack spec
+  ansible.builtin.set_fact:
+    _ls_image:               "{{ spec.lightspeedStack.image                                          | default(lightspeed_stack_image) }}"
+    _ls_port:                "{{ spec.lightspeedStack.port                                           | default(lightspeed_stack_port) | int }}"
+    _ls_scaling_min:         "{{ spec.lightspeedStack.scaling.minReplicas                            | default(lightspeed_stack_scaling_min) | int }}"
+    _ls_scaling_max:         "{{ spec.lightspeedStack.scaling.maxReplicas                            | default(lightspeed_stack_scaling_max) | int }}"
+    _ls_scaling_cpu:         "{{ spec.lightspeedStack.scaling.targetCPUUtilizationPercentage         | default(lightspeed_stack_scaling_target_cpu) | int }}"
+    _ls_auth_enabled:        "{{ spec.lightspeedStack.authEnabled                                    | default(lightspeed_stack_auth_enabled) | bool }}"
+    _ls_resources:           "{{ spec.lightspeedStack.resources                                      | default(lightspeed_stack_resources) }}"
+    _ls_ingress_enabled:     "{{ spec.lightspeedStack.ingress.enabled                                | default(lightspeed_stack_ingress_enabled) | bool }}"
+    _ls_ingress_host:        "{{ spec.lightspeedStack.ingress.host                                   | default(lightspeed_stack_ingress_host) }}"
+    _ls_ingress_tls:         "{{ spec.lightspeedStack.ingress.tls                                    | default(lightspeed_stack_ingress_tls) | bool }}"
+
+# ── 2d. Merge security spec ───────────────────────────────────────────────────
+- name: Merge security spec
+  ansible.builtin.set_fact:
+    _security_network_policy_enabled: "{{ spec.security.networkPolicy.enabled | default(true) | bool }}"
+    _security_clients:                "{{ spec.security.clients               | default([]) }}"
+    _security_secret_llama_api_key:   "{{ spec.security.secrets.llamaStackApiKey  | default({}) }}"
+    _security_secret_inf_api_key:     "{{ spec.security.secrets.inferenceApiKey   | default({}) }}"
+
+# ── 2e. Security (SAs, client tokens, NetworkPolicies) ───────────────────────
+- name: Apply security hardening
+  ansible.builtin.include_tasks: security.yml
+
+# ── 3. GPU detection ──────────────────────────────────────────────────────────
+- name: Detect GPU hardware
+  ansible.builtin.include_tasks: detect_gpu.yml
+
+# ── 4. Provider image selection ───────────────────────────────────────────────
+- name: Select inference provider image
+  ansible.builtin.include_tasks: select_provider_image.yml
+
+# ── 5. Inference provider ─────────────────────────────────────────────────────
+- name: Deploy ramalama inference backend
+  ansible.builtin.include_tasks: ramalama.yml
+  when: _ip_type == "ramalama"
+
+- name: Deploy vllm inference backend
+  ansible.builtin.include_tasks: vllm.yml
+  when: _ip_type == "vllm"
+
+- name: Fail on unknown provider type
+  ansible.builtin.fail:
+    msg: >-
+      Unknown inferenceProvider.type: "{{ _ip_type }}".
+      Supported values: ramalama, vllm.
+  when: _ip_type not in ['ramalama', 'vllm']
+
+# ── 6. llama-stack ────────────────────────────────────────────────────────────
+- name: Deploy llama-stack middleware
+  ansible.builtin.include_tasks: llama_stack.yml
+
+# ── 7. lightspeed-stack ───────────────────────────────────────────────────────
+- name: Deploy lightspeed-stack API service
+  ansible.builtin.include_tasks: lightspeed_stack.yml
+
+# ── 8. Status ─────────────────────────────────────────────────────────────────
+- name: Update CR status
+  operator_sdk.util.k8s_status:
+    api_version: lightspeed.lightspeed.ai/v1alpha1
+    kind: LightspeedStack
+    name: "{{ ansible_operator_meta.name }}"
+    namespace: "{{ ansible_operator_meta.namespace }}"
+    status:
+      inferenceProvider:
+        type:         "{{ _ip_type }}"
+        model:        "{{ _ip_model }}"
+        image:        "{{ _provider_image }}"
+        gpuVendor:    "{{ _gpu_vendor }}"
+        gpuSource:    "{{ 'user-override' if _ip_gpu_type != '' else 'auto-detected' }}"
+        port:         "{{ _ip_port }}"
+        scaling:
+          min: "{{ _ip_scaling_min }}"
+          max: "{{ _ip_scaling_max }}"
+          hpaEnabled: "{{ (_ip_scaling_max | int) > (_ip_scaling_min | int) }}"
+      llamaStack:
+        url: "http://{{ ansible_operator_meta.name }}-llama-stack:{{ _llama_stack_port }}"
+        scaling:
+          min: "{{ _llama_stack_scaling_min }}"
+          max: "{{ _llama_stack_scaling_max }}"
+      lightspeedStack:
+        url: "http://{{ ansible_operator_meta.name }}-lightspeed-stack:{{ _ls_port }}"
+        scaling:
+          min: "{{ _ls_scaling_min }}"
+          max: "{{ _ls_scaling_max }}"
+      conditions:
+        - type: Ready
+          status: "True"
+          reason: ReconcileComplete
+          message: >-
+            All components reconciled.
+            Provider: {{ _ip_type }}, GPU: {{ _gpu_vendor }},
+            inference replicas: {{ _ip_scaling_min }}-{{ _ip_scaling_max }}.

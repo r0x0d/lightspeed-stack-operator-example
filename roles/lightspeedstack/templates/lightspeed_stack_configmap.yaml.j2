@@ -1,0 +1,30 @@
+---
+# lightspeed-stack.yaml ConfigMap
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ ansible_operator_meta.name }}-lightspeed-stack-config
+  namespace: {{ ansible_operator_meta.namespace }}
+  labels: {{ _common_labels | combine({'app.kubernetes.io/component': 'lightspeed-stack'}) | to_json }}
+data:
+  lightspeed-stack.yaml: |
+    name: "{{ ansible_operator_meta.name }}"
+    service:
+      host: 0.0.0.0
+      port: {{ _ls_port }}
+      auth_enabled: {{ _ls_auth_enabled | lower }}
+      workers: 1
+      color_log: false
+      access_log: true
+    llama_stack:
+      use_as_library_client: false
+      url: http://{{ ansible_operator_meta.name }}-llama-stack:{{ _llama_stack_port }}
+    user_data_collection:
+      feedback_enabled: false
+      transcripts_enabled: false
+    conversation_cache:
+      type: "sqlite"
+      sqlite:
+        db_path: "/tmp/data/conversation-cache.db"
+    authentication:
+      module: "{{ 'k8s' if _ls_auth_enabled else 'noop' }}"

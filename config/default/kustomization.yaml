@@ -1,0 +1,14 @@
+namespace: lightspeed-stack
+
+namePrefix: ""
+
+resources:
+  - ../crd
+  - ../rbac
+  - ../manager
+
+# Set the operator image via the Makefile (make deploy IMG=...)
+images:
+  - name: quay.io/rh-lightspeed/lightspeed-stack-operator:v0.1.0
+    newName: quay.io/rh-lightspeed/lightspeed-stack-operator
+    newTag: v0.1.0

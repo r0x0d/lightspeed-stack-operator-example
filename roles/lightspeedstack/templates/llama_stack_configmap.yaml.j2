@@ -1,0 +1,72 @@
+---
+# llama-stack run.yaml ConfigMap
+#
+# Points llama-stack at the inference Service using provider_type: remote::vllm.
+# Both ramalama and standalone vllm speak the OpenAI-compatible API, so
+# llama-stack treats them identically from a protocol perspective.
+#
+# Model ID handling:
+#   ramalama: strips the scheme prefix (ollama://, huggingface://, oci://)
+#             because ramalama exposes the bare name via the OpenAI /models API.
+#   vllm:     passes the model string unchanged (HuggingFace model ID or path).
+#             We also use the fixed alias "inference-model" that vllm is started
+#             with (--served-model-name inference-model) so llama-stack always
+#             has a stable name regardless of the full HF path.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ ansible_operator_meta.name }}-llama-stack-config
+  namespace: {{ ansible_operator_meta.namespace }}
+  labels: {{ _common_labels | combine({'app.kubernetes.io/component': 'llama-stack'}) | to_json }}
+data:
+  run.yaml: |
+    version: "2"
+    image_name: remote-vllm
+    apis:
+      - inference
+      - safety
+      - agents
+      - memory
+      - telemetry
+    providers:
+      inference:
+        - provider_id: inference-backend
+          provider_type: remote::vllm
+          config:
+            url: http://{{ ansible_operator_meta.name }}-inference:{{ _ip_port }}/v1
+      memory:
+        - provider_id: faiss
+          provider_type: inline::faiss
+          config:
+            kvstore:
+              type: sqlite
+              db_path: /tmp/faiss_store.db
+      agents:
+        - provider_id: meta-reference
+          provider_type: inline::meta-reference
+          config:
+            persistence_store:
+              type: sqlite
+              db_path: /tmp/agents_store.db
+      telemetry:
+        - provider_id: meta-reference
+          provider_type: inline::meta-reference
+          config:
+            service_name: llama-stack
+            sinks: [console]
+      safety:
+        - provider_id: llama-guard
+          provider_type: inline::llama-guard
+          config: {}
+    models:
+      - model_id: inference-model
+        provider_id: inference-backend
+        # ramalama exposes the bare model name; vllm uses --served-model-name.
+        provider_model_id: >-
+          {{ _ip_model | regex_replace('^[^/]+//', '')
+             if _ip_type == 'ramalama'
+             else 'inference-model' }}
+        model_type: llm
+    server:
+      port: {{ _llama_stack_port }}
+      host: 0.0.0.0

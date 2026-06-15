@@ -1,0 +1,55 @@
+---
+# Minimal standalone playbook — deploys the full lightspeed stack directly
+# against an active kubeconfig cluster without the operator.
+#
+# Usage:
+#   ansible-galaxy collection install kubernetes.core operator_sdk.util
+#   ansible-playbook -i inventory.ini playbook.yml
+#
+# Requirements:
+#   - kubectl / oc configured and pointing at your cluster
+#   - ansible >= 2.15
+#   - collections: kubernetes.core >= 2.4, operator_sdk.util >= 0.4
+
+- name: Deploy lightspeed stack
+  hosts: lightspeed
+  gather_facts: false
+
+  vars_files:
+    - vars.yml
+
+  # Wire the vars.yml names into the role's expected variable names.
+  # In the operator these come from the CR spec; here we set them directly.
+  vars:
+    ansible_operator_meta:
+      name:      "{{ cr_name }}"
+      namespace: "{{ namespace }}"
+    spec:
+      inferenceProvider:
+        type:  "{{ inference_provider_type }}"
+        model: "{{ inference_provider_model }}"
+        gpu:
+          type: "{{ ip_gpu_type }}"
+      lightspeedStack:
+        authEnabled: "{{ ls_auth_enabled }}"
+        ingress:
+          enabled: "{{ ls_ingress_enabled }}"
+          tls:     "{{ ls_ingress_tls }}"
+          host:    "{{ ls_ingress_host }}"
+      security:
+        networkPolicy:
+          enabled: "{{ security_network_policy_enabled }}"
+        clients: "{{ security_clients }}"
+
+  pre_tasks:
+    - name: Ensure namespace exists
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: "{{ namespace }}"
+
+  roles:
+    - role: "{{ playbook_dir }}/../../roles/lightspeedstack"

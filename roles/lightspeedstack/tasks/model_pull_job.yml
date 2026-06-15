@@ -1,0 +1,105 @@
+---
+# Model-pull Job task
+#
+# Problem: with multi-replica Deployments every pod would independently
+# try to pull the model on startup if we used initContainers. On a cold
+# cluster with N replicas and a 10 GB model that means N concurrent
+# downloads competing for the same RWX PVC — a recipe for corruption
+# and timeouts.
+#
+# Solution: a Kubernetes Job that runs exactly once before the Deployment
+# is created (or updated). The Job:
+#   1. Mounts the shared RWX PVC
+#   2. Checks whether the model is already present (idempotent pull)
+#   3. Exits 0 — all inference pods start knowing the model is ready
+#
+# Idempotency:
+#   The Job name is deterministic and includes a hash of (provider_type,
+#   model). If the model spec changes, a new Job is created automatically.
+#   The old Job is left in Completed state (cleaned up by ttlSecondsAfterFinished).
+#
+# The Deployment's readinessProbe still guards against edge cases where
+# the job finishes but the model is not yet fully flushed.
+
+- name: Compute model pull Job name (hash of provider + model)
+  ansible.builtin.set_fact:
+    _model_pull_job_name: >-
+      {{ ansible_operator_meta.name }}-model-pull-{{
+        (_ip_type ~ ':' ~ _ip_model) | hash('md5') | truncate(8, True, '')
+      }}
+
+- name: Check if model-pull Job already completed successfully
+  kubernetes.core.k8s_info:
+    api_version: batch/v1
+    kind: Job
+    name: "{{ _model_pull_job_name }}"
+    namespace: "{{ ansible_operator_meta.namespace }}"
+  register: _existing_job
+
+- name: Determine if model-pull Job needs to run
+  ansible.builtin.set_fact:
+    _model_pull_needed: >-
+      {{
+        _existing_job.resources | length == 0
+        or (
+          _existing_job.resources[0].status.succeeded is not defined
+          or _existing_job.resources[0].status.succeeded | int < 1
+        )
+      }}
+
+- name: Ensure PVC exists before Job is created
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: "{{ ansible_operator_meta.name }}-inference-models"
+        namespace: "{{ ansible_operator_meta.namespace }}"
+        labels: "{{ _common_labels | combine({'app.kubernetes.io/component': 'inference'}) }}"
+      spec:
+        accessModes:
+          - "{{ _ip_storage_access_mode }}"
+        resources:
+          requests:
+            storage: "{{ _ip_storage_size }}"
+        storageClassName: "{{ _ip_storage_class if _ip_storage_class else omit }}"
+
+- name: Create model-pull Job
+  kubernetes.core.k8s:
+    state: present
+    definition: "{{ lookup('template', 'model_pull_job.yaml.j2') | from_yaml }}"
+  when: _model_pull_needed
+
+- name: Wait for model-pull Job to complete
+  kubernetes.core.k8s_info:
+    api_version: batch/v1
+    kind: Job
+    name: "{{ _model_pull_job_name }}"
+    namespace: "{{ ansible_operator_meta.namespace }}"
+  register: _job_status
+  until: >
+    (_job_status.resources | length > 0) and (
+      _job_status.resources[0].status.succeeded is defined and
+      _job_status.resources[0].status.succeeded | int >= 1
+    )
+  # Retry for up to ~40 minutes (large models can take a while)
+  retries: 80
+  delay: 30
+  when: _model_pull_needed
+
+- name: Fail clearly if model-pull Job did not complete in time
+  ansible.builtin.fail:
+    msg: >-
+      The model-pull Job {{ _model_pull_job_name }} did not complete within
+      the expected time. Check pod logs:
+        kubectl logs -n {{ ansible_operator_meta.namespace }}
+          -l job-name={{ _model_pull_job_name }}
+      Common causes: insufficient storage, network errors pulling the model,
+      or an incorrect model reference ({{ _ip_model }}).
+  when:
+    - _model_pull_needed
+    - >
+      (_job_status.resources | length == 0) or
+      (_job_status.resources[0].status.succeeded is not defined) or
+      (_job_status.resources[0].status.succeeded | int < 1)
